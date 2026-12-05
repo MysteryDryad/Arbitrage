@@ -239,6 +239,24 @@ pending.push((async () => {
 })());
 // The script must never contain Torn PDA's key placeholder: PDA shows a key icon for it and would pass PDA's own key
 { const src = require('fs').readFileSync(__dirname + '/torn-flip-profit-tracker.user.js', 'utf8'); eq('script does not contain the PDA key placeholder', [src.indexOf('###PDA-APIKEY###'), /PDA_KEY\b/.test(src)], [-1, false]); }
+// Needs attention with a very long list: opens fast and draws only a page at a time
+{
+  const idx = T.buildItemIndex({ a: { id: 'a', items: [{ id: 5, qty: 1 }, { id: 5, qty: 2 }, { id: 6, qty: 1 }] }, b: { id: 'b', items: [{ id: 6, qty: 1 }] } });
+  eq('item index lists each record once per item', [(idx['5'] || []).length, (idx['6'] || []).length], [1, 2]);
+  const g = T.attnGroups([{ id: 'p1', items: [{ id: 7, name: 'Xanax' }], channel: 'send' }, { id: 'p2', items: [{ id: 7, name: 'Xanax' }], channel: 'send' }, { id: 'p3', items: [{ id: 8, name: 'Morphine' }], channel: 'send' }], [{ tx: { id: 's1', items: [{ id: 8, name: 'Morphine' }] } }]);
+  eq('groups are by item, biggest first', g.map(x => [x.name, x.pend.length, x.skip.length]), [['Xanax', 2, 0], ['Morphine', 1, 1]]);
+  T.resetStateForTest(); const st = T.getStateForTest(); st.pawnhubSince = 1; // a PawnHub user: sends with no amount wait in Needs attention
+  for (let i = 0; i < 60000; i++) st.txs['t' + i] = { id: 't' + i, ts: 1790000000 + i * 60, dir: i % 3 ? 'buy' : 'sell', channel: 'bazaar', items: [{ id: 200 + (i % 400), qty: 1 + (i % 5), name: 'Item ' + (200 + (i % 400)) }], amount: 1000 };
+  for (let i = 0; i < 1115; i++) st.txs['p' + i] = { id: 'p' + i, ts: 1795000000 + i * 60, dir: 'sell', channel: 'send', items: [{ id: 200 + (i % 400), qty: 1, name: 'Item' }], amount: null };
+  for (let i = 0; i < 214; i++) st.txs['u' + i] = { id: 'u' + i, ts: 1796000000 + i * 60, dir: 'sell', channel: 'market', items: [{ id: 9000 + i, qty: 1, name: 'Rare ' + i }], amount: 5000, src: 'log' };
+  const ui = T.uiForTest; ui.showInbox = true; ui._res = null; ui.attnView = 'list'; ui.attnLimit = 20; ui.attnItem = null;
+  const t0 = Date.now(), html = T.inboxHtml(), ms = Date.now() - t0, rows = (html.match(/class="tfp-row"/g) || []).length;
+  eq('a very long Needs attention list draws one page of rows', [rows <= 21, /Show 20 more/.test(html)], [true, true]);
+  eq('and opens quickly (under 2 seconds here, it used to take many seconds)', ms < 2000, true);
+  ui.attnView = 'groups'; const gh = T.inboxHtml();
+  eq('grouped by item shows item groups with Review buttons', [/data-act="attnitem"/.test(gh), (gh.match(/class="tfp-row"/g) || []).length <= 21], [true, true]);
+  T.resetStateForTest(); ui.showInbox = false; ui._res = null;
+}
 // multi-item sell with receipt prices, per-item lines
 const tx2 = {
   a: { id: 'a', ts: 1, dir: 'buy', items: [{ id: 384, qty: 13, price: null }, { id: 215, qty: 191, price: null }], amount: 13 * 60000 + 191 * 400 },

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Arbitrage
 // @namespace    torn-flip-profit-tracker
-// @version      0.1.184-beta
+// @version      0.1.185-beta
 // @description  Flip profit for Torn: reads your own Torn log and works out profit per sale (FIFO), with Weaver, TornExchange and PawnHub receipts. Read-only, data stays on your device.
 // @author       MysteryDryad
 // @homepageURL  https://github.com/MysteryDryad/Arbitrage
@@ -48,7 +48,7 @@
   // Torn PDA is detected by its own helpers. This script deliberately never uses PDA's built-in API key (and never contains PDA's key placeholder, which makes PDA show a key icon): everyone uses their own custom key.
   const IN_PDA = typeof PDA_httpGet === 'function' || (typeof window !== 'undefined' && !!window.flutter_inappwebview);
   const IS_PDA_ENV = IN_PDA;
-  const VERSION = '0.1.184-beta'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.1.185-beta'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   // Torn PDA's own app storage is shared by the pages of this script on every site, unlike its browser-backed GM storage: receipts travel through it.
   const nat = () => typeof PDA_storage !== 'undefined' ? PDA_storage : null;
@@ -1660,10 +1660,13 @@
     return 'History from ' + fdate(first) + ' (' + (days < 1 ? 'under a day' : Math.round(days) + ' days') + ')' + (typeof ui.range === 'number' && ui.range && days < ui.range ? ' · longer ranges show the same numbers' : '');
   }
   // For a sale with units that found no earlier buy: what the data holds for that item, so the gap can be explained.
+  // Records grouped by item, built once per redraw of a long list so each row does not scan every record (60,000+ records x hundreds of rows froze the page).
+  let trailIdx = null;
+  function buildItemIndex(txs) { const m = {}; Object.values(txs).forEach(t => (t.items || []).forEach(i => { const k = String(i.id), a = m[k] = m[k] || []; if (a[a.length - 1] !== t) a.push(t); })); return m; }
   function itemTrail(f, l) {
     const id = String(l.itemId), ts = f.tx.ts;
     let bought = 0, last = null, gifts = 0, usedBefore = 0; const both = [];
-    Object.values(state.txs).forEach(t => {
+    (trailIdx ? (trailIdx[id] || []) : Object.values(state.txs)).forEach(t => {
       if (!t.items || t.id === f.tx.id) return;
       const q = t.items.filter(i => String(i.id) === id).reduce((a, i) => a + i.qty, 0);
       if (!q) return;
@@ -1913,6 +1916,50 @@
       <div class="tfp-gap"></div><button class="tfp-b" data-act="saveval" data-id="${esc(tx.id)}">Save &amp; lock</button>${tx.amount != null && (tx.channel === 'send' || tx.channel === 'recv') ? ` <button class="tfp-b" data-act="clearval" data-id="${esc(tx.id)}">Clear value</button>` : ''}`;
   }
   // Rows that need a look. Each has "Got it" (hides it from the count; it stays editable under Dismissed).
+  // Rows that need a value, newest first, 20 at a time; for long lists they can be grouped by item (first item of each record).
+  const firstId = tx => tx && tx.items && tx.items[0] ? String(tx.items[0].id) : '';
+  function attnGroups(pend, skip) {
+    const m = {};
+    const add = (tx, kind) => { const k = firstId(tx); if (!k) return; const g = m[k] = m[k] || { id: k, name: tx.items[0].name || nameOf(tx.items[0].id), pend: [], skip: [] }; g[kind].push(tx); };
+    pend.forEach(t => add(t, 'pend')); skip.forEach(f => add(f.tx, 'skip'));
+    return Object.values(m).sort((a, b) => (b.pend.length + b.skip.length) - (a.pend.length + a.skip.length));
+  }
+  const giftableTx = t => t.channel === 'send' || t.channel === 'recv';
+  function pendingRowHtml(tx, dismissed) {
+    const ackBtn = `<div class="tfp-gap"></div><button class="tfp-b" data-act="${dismissed ? 'unack' : 'ack'}" data-id="${esc(tx.id)}">${dismissed ? 'Show again' : 'Got it'}</button>`;
+    let h = `<div class="tfp-row"><div class="tfp-top"><span>${fdate(tx.ts)} · ${chanLabel(tx.channel)}${tradeTag(tx)}</span><span>⚠️</span></div><div class="tfp-sub">${itemSummary(tx)}${tx.cp ? ' · player ' + esc(tx.cp) : ''}${tx.title ? ' · ' + esc(tx.title) : ''}</div>`;
+    if (!tx.dir) h += `<div class="tfp-gap"></div><button class="tfp-b" data-act="dir" data-id="${esc(tx.id)}" data-v="sell">I sold these</button> <button class="tfp-b" data-act="dir" data-id="${esc(tx.id)}" data-v="buy">I bought these</button>`;
+    else {
+      h += editBox(tx);
+      if (giftableTx(tx)) h += `<div class="tfp-gap"></div><button class="tfp-b" data-act="gift" data-id="${esc(tx.id)}">Gift / no payment ($0)</button>`;
+    }
+    return h + ackBtn + '</div>';
+  }
+  function pendingBulkHtml(list) {
+    const giftable = list.filter(giftableTx);
+    const bulk = giftable.length > 3 ? `<button class="tfp-b" data-act="giftall">${ui.armGift ? 'Tap again to confirm: ' + giftable.length + ' set to $0' : 'Mark all ' + giftable.length + ' sends/receives as gifts ($0)'}</button>` : '';
+    const older = state.pawnhubSince ? list.filter(t => t.channel === 'send' && t.dir === 'sell' && t.ts < state.pawnhubSince - PH_LAG) : [];
+    const olderBtn = older.length ? `<button class="tfp-b" data-act="giftolder">${ui.armOlder ? 'Tap again to confirm: ' + older.length + ' not counted' : older.length + ' sends from before PawnHub Balance starts: leave out of profit'}</button> ` : '';
+    return olderBtn + bulk;
+  }
+  function attnListHtml(a, itemId) {
+    const lim = ui.attnLimit || 20;
+    const entries = a.pend.map(t => ({ tx: t, kind: 'pend' })).concat(a.skip.map(f => ({ tx: f.tx, f, kind: 'skip' }))).filter(e => !itemId || firstId(e.tx) === itemId).sort((x, y) => y.tx.ts - x.tx.ts);
+    let h = itemId ? `<div class="tfp-gap"></div><a href="#" data-act="attnitem" data-id="">‹ All items</a> <b>${esc(nameOf(Number(itemId)))}</b> <span class="tfp-sub">${entries.length.toLocaleString()} to review</span>` : pendingBulkHtml(a.pend);
+    h += entries.slice(0, lim).map(e => e.kind === 'pend' ? pendingRowHtml(e.tx, false) : skippedRowHtml(e.f, false)).join('');
+    if (entries.length > lim) h += `<a href="#" class="tfp-more" data-act="attnmore">Show 20 more · ${lim} of ${entries.length.toLocaleString()}</a>`;
+    return h;
+  }
+  function attnGroupsHtml(a) {
+    const groups = attnGroups(a.pend, a.skip), lim = ui.attnLimit || 20;
+    let h = pendingBulkHtml(a.pend);
+    h += groups.slice(0, lim).map(g => {
+      const gift = g.pend.filter(giftableTx).length, parts = (g.pend.length ? g.pend.length.toLocaleString() + ' need a value' : '') + (g.pend.length && g.skip.length ? ' · ' : '') + (g.skip.length ? g.skip.length.toLocaleString() + ' not counted' : '');
+      return `<div class="tfp-row"><div class="tfp-top"><b>${esc(g.name)}</b><span class="tfp-sub">${parts}</span></div><div class="tfp-gap"></div><button class="tfp-b" data-act="attnitem" data-id="${esc(g.id)}">Review</button>${gift ? ` <button class="tfp-b" data-act="giftgroup" data-id="${esc(g.id)}">${ui.armGroup === g.id ? 'Tap again to confirm: ' + gift.toLocaleString() + ' set to $0' : 'Mark ' + gift.toLocaleString() + ' as gifts ($0)'}</button>` : ''}</div>`;
+    }).join('');
+    if (groups.length > lim) h += `<a href="#" class="tfp-more" data-act="attnmore">Show 20 more · ${lim} of ${groups.length.toLocaleString()} items</a>`;
+    return h;
+  }
   function pendingHtml(list, dismissed) {
     if (!list.length) return '';
     const giftable = dismissed ? [] : list.filter(t => t.channel === 'send' || t.channel === 'recv');
@@ -1968,15 +2015,27 @@
     if (list.length > lim) h += `<a href="#" class="tfp-more" data-act="sendsmore">Show 20 more · ${lim} of ${list.length.toLocaleString()}</a>`;
     return h;
   }
+  const attnView = n => ui.attnView || (n > 50 ? 'groups' : 'list');
+  function dismissedRowsHtml(a) {
+    const lim = ui.dismLimit || 20, all = a.dPend.map(t => ({ tx: t, kind: 'pend' })).concat(a.dSkip.map(f => ({ tx: f.tx, f, kind: 'skip' }))).sort((x, y) => y.tx.ts - x.tx.ts);
+    trailIdx = buildItemIndex(state.txs);
+    try {
+      let h = all.slice(0, lim).map(e => e.kind === 'pend' ? pendingRowHtml(e.tx, true) : skippedRowHtml(e.f, true)).join('');
+      if (all.length > lim) h += `<a href="#" class="tfp-more" data-act="dismore">Show 20 more · ${lim} of ${all.length.toLocaleString()}</a>`;
+      return h;
+    } finally { trailIdx = null; }
+  }
   function inboxHtml() {
     const a = attention(), n = a.pend.length + a.skip.length, nd = a.dPend.length + a.dSkip.length;
     let h = `<div class="tfp-cat"><div class="tfp-top"><a href="#" class="tfp-cat-h" data-act="toggle" data-v="showInbox"><span class="tfp-chev">${ui.showInbox ? '▾' : '▸'}</span><b>Needs attention</b><div class="tfp-sub">${n ? (a.pend.length ? '<span class="tfp-warn">' + a.pend.length + ' need a value</span>' : '') + (a.pend.length && a.skip.length ? ' · ' : '') + (a.skip.length ? '<span class="tfp-warn">' + a.skip.length + ' not counted</span>' : '') : 'Nothing waiting'}${nd ? ' · ' + nd + ' dismissed' : ''}</div></a></div>`;
     { const nu = (getRes().unvalued || []).length; if (nu) h += `<div class="tfp-dl" style="border-top:1px solid #343a46;margin-top:8px;padding-top:8px"><span>${nu.toLocaleString()} send${nu === 1 ? '' : 's'} without a value</span><a href="#" data-act="sendsopen">Review</a></div>`; }
     if (ui.showInbox) {
       if (n) h += `<div class="tfp-gap"></div><button class="tfp-b" data-act="ackall">${ui.armAck ? 'Tap again to dismiss all ' + n : 'Dismiss all ' + n}</button>`;
-      h += pendingHtml(a.pend, false) + a.skip.map(f => skippedRowHtml(f, false)).join('');
+      if (n > 20) h += `<div class="tfp-gap"></div><a href="#" data-act="attnview" data-v="${attnView(n) === 'groups' ? 'list' : 'groups'}">${attnView(n) === 'groups' ? 'Show as a list' : 'Group by item'}</a>`;
+      trailIdx = buildItemIndex(state.txs);
+      try { h += attnView(n) === 'groups' && !ui.attnItem ? attnGroupsHtml(a) : attnListHtml(a, ui.attnItem); } finally { trailIdx = null; }
       if (!n) h += '<div class="tfp-sub">Nothing needs a value. 🎉</div>';
-      if (nd) h += `<div class="tfp-gap"></div><a href="#" data-act="toggle" data-v="showDismissed">${ui.showDismissed ? '▾' : '▸'} Dismissed (${nd})</a>` + (ui.showDismissed ? pendingHtml(a.dPend, true) + a.dSkip.map(f => skippedRowHtml(f, true)).join('') : '');
+      if (nd) h += `<div class="tfp-gap"></div><a href="#" data-act="toggle" data-v="showDismissed">${ui.showDismissed ? '▾' : '▸'} Dismissed (${nd})</a>` + (ui.showDismissed ? dismissedRowsHtml(a) : '');
       h += '<div class="tfp-sub">"Got it" only hides a row here. Nothing is changed and profit stays the same; open Dismissed to edit it later.</div>';
     }
     return h + '</div>';
@@ -2342,12 +2401,13 @@
     const el = e.target.closest('[data-act]');
     if (!el) return;
     const act = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
-    if (act === 'edit' || act === 'toggle' || act === 'tab' || act === 'ledgermore' || act === 'more' || act === 'imore' || act === 'rmore' || act === 'pawnoff' || act === 'itemlog' || act === 'itemlogclose' || act === 'sendsopen' || act === 'sendsclose' || act === 'sendsmore') e.preventDefault();
+    if (act === 'edit' || act === 'toggle' || act === 'tab' || act === 'ledgermore' || act === 'more' || act === 'imore' || act === 'rmore' || act === 'pawnoff' || act === 'itemlog' || act === 'itemlogclose' || act === 'sendsopen' || act === 'sendsclose' || act === 'sendsmore' || act === 'attnview' || act === 'attnitem' || act === 'attnmore' || act === 'dismore') e.preventDefault();
     ui.msg = ''; ui._res = null;
     if (/^sw(next|back|skip|custom|pda|check|ph|phcheck|days|done)$/.test(act)) { e.preventDefault(); try { await setupAction(act, v, el); } catch (err) { if (ui.setup) { ui.setup.busy = false; ui.setup.msg = String(err.message || err); } } render(); return; }
     if (act === 'runsetup') { e.preventDefault(); startSetup(true); render(); return; }
     if (act !== 'giftall') ui.armGift = false;
     if (act !== 'wipe') ui.armWipe = false;
+    if (act !== 'giftgroup') ui.armGroup = null;
     if (act !== 'giftolder') ui.armOlder = false;
     if (act !== 'ackall') ui.armAck = false;
     try {
@@ -2447,6 +2507,16 @@
         ui.msg = 'All your Arbitrage data was deleted from this device.';
       }
       else if (act === 'wipecancel') ui.armWipe = false;
+      else if (act === 'attnview') { ui.attnView = v; ui.attnItem = null; ui.attnLimit = 20; }
+      else if (act === 'attnitem') { ui.attnItem = id || null; ui.attnLimit = 20; ui.armGroup = null; }
+      else if (act === 'attnmore') ui.attnLimit = (ui.attnLimit || 20) + 20;
+      else if (act === 'dismore') ui.dismLimit = (ui.dismLimit || 20) + 20;
+      else if (act === 'giftgroup') {
+        if (ui.armGroup !== id) { ui.armGroup = id; render(); return; }
+        ui.armGroup = null;
+        attention().pend.filter(t => firstId(t) === String(id) && giftableTx(t)).forEach(t => { const x = state.txs[t.id]; x.amount = 0; x.gift = true; x.src = 'manual'; x.locked = true; });
+        save();
+      }
       else if (act === 'sendsopen') { ui.sendsOpen = true; ui.sendsTab = 'none'; ui.sendsLimit = 20; ui.editing = null; card0().scrollTop = 0; }
       else if (act === 'sendsclose') { ui.sendsOpen = false; ui.editing = null; ui.armGiftSends = false; }
       else if (act === 'sendstab') { ui.sendsTab = v; ui.sendsLimit = 20; ui.editing = null; ui.armGiftSends = false; }
@@ -2720,7 +2790,7 @@
   }
 
   if (typeof module !== 'undefined') {
-    module.exports = { mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
+    module.exports = { mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
   }
   if (typeof document !== 'undefined' && !globalThis.__TFP_TEST) init();
 })();
