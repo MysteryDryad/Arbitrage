@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Arbitrage
 // @namespace    torn-flip-profit-tracker
-// @version      0.1.186-beta
+// @version      0.1.187-beta
 // @description  Flip profit for Torn: reads your own Torn log and works out profit per sale (FIFO), with Weaver, TornExchange and PawnHub receipts. Read-only, data stays on your device.
 // @author       MysteryDryad
 // @homepageURL  https://github.com/MysteryDryad/Arbitrage
@@ -48,7 +48,7 @@
   // Torn PDA is detected by its own helpers. This script deliberately never uses PDA's built-in API key (and never contains PDA's key placeholder, which makes PDA show a key icon): everyone uses their own custom key.
   const IN_PDA = typeof PDA_httpGet === 'function' || (typeof window !== 'undefined' && !!window.flutter_inappwebview);
   const IS_PDA_ENV = IN_PDA;
-  const VERSION = '0.1.186-beta'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.1.187-beta'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   // Torn PDA's own app storage is shared by the pages of this script on every site, unlike its browser-backed GM storage: receipts travel through it.
   const nat = () => typeof PDA_storage !== 'undefined' ? PDA_storage : null;
@@ -1338,7 +1338,7 @@
   function profitAudit() {
     const [lo, hi] = rangeBounds(), res = computeFlips(state.txs, flipOpts()), inR = ts => ts >= lo && ts < hi;
     const flips = res.flips.filter(f => inR(f.tx.ts)), done = flips.filter(f => f.profit != null), skipped = flips.filter(f => f.profit == null);
-    const lines = done.reduce((a, f) => a.concat(f.lines.filter(l => l.matched > 0)), []);
+    const lines = flatLines(done);
     const rev = lines.reduce((a, l) => a + l.proceeds, 0), cost = lines.reduce((a, l) => a + (l.cost || 0), 0), profit = done.reduce((a, f) => a + f.profit, 0);
     const label = { today: 'Today', yesterday: 'Yesterday', custom: (ui.from || '?') + ' to ' + (ui.to || ui.from || '?'), 0: 'All time' }[ui.range] || 'Last ' + ui.range + ' day(s)';
     const out = [label + ': profit ' + fmt(profit) + ' = sold for ' + fmt(rev) + ' − cost ' + fmt(cost) + ' over ' + done.length + ' sales' + (cost > 0 ? ' (' + (profit / cost * 100).toFixed(2) + '% on cost)' : '') + '. Check: ' + fmt(rev) + ' − ' + fmt(cost) + ' = ' + fmt(rev - cost) + '.'];
@@ -1640,7 +1640,10 @@
   `;
   const badge = tx => tx.src === 'receipt' ? '🧾' : tx.src === 'log' ? '📒' : tx.src === 'manual' ? '✍️' : '⚠️';
   // All times are shown in Torn City Time (TCT, the same as UTC) so they match the game logs and PawnHub.
-  const fdate = ts => { const d = new Date(ts * 1000); return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }) + ' TCT'; };
+  // One formatter each, built once: calling toLocaleDateString/toLocaleTimeString with options builds a new formatter every time, which froze long ranges (tens of thousands of calls).
+  const DF_DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const DF_TIME = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' });
+  const fdate = ts => { const d = new Date(ts * 1000); return DF_DAY.format(d) + ' ' + DF_TIME.format(d) + ' TCT'; };
   const itemSummary = tx => tx.items.slice(0, 5).map(i => i.qty + '× ' + esc(i.name || nameOf(i.id))).join(', ') + (tx.items.length > 5 ? ' + ' + (tx.items.length - 5) + ' more' : '') + (tx.count > 1 ? ' · ' + tx.count + ' sends' : '');
   const tradeTag = tx => tx.tradeId ? ' · #' + tx.tradeId : '';
   const chanLabel = c => ({ market: 'Market', bazaar: 'Bazaar', trade: 'Trade', send: 'Send', recv: 'Received', abroad: 'Abroad', shop: 'Shop', crime: 'Crime', museum: 'Museum', points: 'Points', use: 'Used', find: 'Found' }[c] || c);
@@ -1691,9 +1694,10 @@
   const profileUrl = id => 'https://www.torn.com/profiles.php?XID=' + encodeURIComponent(id);
   const isPid = id => id != null && /^\d+$/.test(String(id)) && Number(id) > 0;
   const playerLink = id => !isPid(id) ? null : `<a href="${profileUrl(id)}" target="_blank" rel="noopener">${(state.names || {})[id] ? esc(state.names[id]) + ' [' + esc(id) + ']' : 'player ' + esc(id)} ↗</a>`;
-  const hhmm = ts => new Date(ts * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' });
-  const dayLabel = ts => new Date(ts * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const hhmm = ts => DF_TIME.format(new Date(ts * 1000));
+  const dayLabel = ts => DF_DAY.format(new Date(ts * 1000));
   const sgn = n => (n >= 0 ? '+' : '−') + fmt(Math.abs(n));
+  const flatLines = flips => { const out = []; flips.forEach(f => f.lines.forEach(l => { if (l.matched > 0) out.push(l); })); return out; }; // (a reduce with concat copied the whole list per sale: quadratic)
   const dl = (a, b, sep) => `<div class="tfp-dl${sep ? ' sep' : ''}"><span>${a}</span><span>${b}</span></div>`;
   const TAGCLS = { trade: 'trade', market: 'market', bazaar: 'market', abroad: 'market', send: 'sent', recv: 'sent', shop: 'sent', crime: 'sent', museum: 'sent', points: 'market', use: 'sent', find: 'sent' };
   const rcSource = u => /weav3r/i.test(u || '') ? 'Weaver' : /tornexchange/i.test(u || '') ? 'TornExchange' : /z0cl/i.test(u || '') ? 'PawnHub' : 'Receipt';
@@ -1826,7 +1830,7 @@
     const res = getRes(), ack = state.ack || {};
     const flips = res.flips.filter(f => inR(f.tx.ts));
     const done = flips.filter(f => f.profit != null);
-    const lines = done.reduce((a, f) => a.concat(f.lines.filter(l => l.matched > 0)), []);
+    const lines = flatLines(done);
     const revenue = lines.reduce((a, l) => a + l.proceeds, 0), cost = lines.reduce((a, l) => a + (l.cost || 0), 0);
     const profit = done.reduce((a, f) => a + f.profit, 0);
     let h = `${rangeChips()}${rangeDates()}<div class="tfp-sub" style="margin:0">Profit · ${esc(rangeCaption())}</div><div class="tfp-prow"><div class="tfp-big ${pnlCls(profit)}">${fmt(profit)}</div><div class="tfp-sub" style="margin:0">${cost > 0 ? (profit >= 0 ? '▲ ' : '▼ ') + (profit / cost * 100).toFixed(1) + '% on cost' : ''}</div></div>
@@ -1845,12 +1849,12 @@
     });
     entries.sort((a, b) => b.tx.ts - a.tx.ts);
     if (!entries.length) return wrap2('<div class="tfp-msg">No activity in this time range. Sales appear once you sell items you bought.</div>');
-    const dayTot = {}; entries.forEach(e => { if (e.kind === 'sale') dayTot[dayLabel(e.tx.ts)] = (dayTot[dayLabel(e.tx.ts)] || 0) + e.f.profit; });
+    const dayKey = ts => Math.floor(ts / 86400), dayTot = {}; entries.forEach(e => { if (e.kind === 'sale') dayTot[dayKey(e.tx.ts)] = (dayTot[dayKey(e.tx.ts)] || 0) + e.f.profit; }); // day totals use a plain number per day; the label is only built for the rows shown
     const lim = ui.limit || 10; let last = '';
     ui.visTx = entries.slice(0, lim).map(e => e.tx.id);
     entries.slice(0, lim).forEach(e => {
-      const d = dayLabel(e.tx.ts);
-      if (d !== last) { last = d; h += `<div class="tfp-day"><span>${d}</span>${dayTot[d] != null ? '<b class="' + pnlCls(dayTot[d]) + '">' + sgn(dayTot[d]) + '</b>' : ''}</div>`; }
+      const dk = dayKey(e.tx.ts), d = dayLabel(e.tx.ts);
+      if (d !== last) { last = d; h += `<div class="tfp-day"><span>${d}</span>${dayTot[dk] != null ? '<b class="' + pnlCls(dayTot[dk]) + '">' + sgn(dayTot[dk]) + '</b>' : ''}</div>`; }
       h += entryHtml(e);
     });
     if (entries.length > lim) h += `<a href="#" class="tfp-more" data-act="more">Show ${Math.min(10, entries.length - lim)} more · ${lim} of ${entries.length}</a>`;
@@ -2862,7 +2866,7 @@
   }
 
   if (typeof module !== 'undefined') {
-    module.exports = { mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, applyPriceEdit, resetPriceEdit, editPricesHtml, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
+    module.exports = { mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, profitHtml, applyPriceEdit, resetPriceEdit, editPricesHtml, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
   }
   if (typeof document !== 'undefined' && !globalThis.__TFP_TEST) init();
 })();

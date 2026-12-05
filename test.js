@@ -299,6 +299,15 @@ pending.push((async () => {
   T.mergeDevice(mine, pkg);
   eq('merge brings the per-item cost over', mine.txs.s.items.map(i => i.costEach), [90, undefined]);
 })());
+// The Profit tab on the longest range must stay fast with a very large account (it froze for several seconds: a date formatter was rebuilt for every sale)
+{
+  T.resetStateForTest(); const st = T.getStateForTest(), ui = T.uiForTest;
+  for (let i = 0; i < 62000; i++) st.txs['t' + i] = { id: 't' + i, ts: 1790000000 + i * 60, dir: i % 3 ? 'buy' : 'sell', channel: i % 5 ? 'bazaar' : 'market', items: [{ id: 200 + (i % 400), qty: 1 + (i % 5), name: 'Item', price: null }], amount: 1000 + (i % 50), src: 'log' };
+  st.lastSync = 1796500000; ui.tab = 'profit'; ui.range = 0; ui._res = null;
+  const t0 = Date.now(), html = T.profitHtml(), ms = Date.now() - t0;
+  eq('Profit tab, All range, 62,000 records, opens in under 1.5 seconds (was 2.4 s here before the fix)', [ms < 1500, /tfp-day/.test(html)], [true, true]);
+  T.resetStateForTest(); ui._res = null; ui.range = 30;
+}
 // multi-item sell with receipt prices, per-item lines
 const tx2 = {
   a: { id: 'a', ts: 1, dir: 'buy', items: [{ id: 384, qty: 13, price: null }, { id: 215, qty: 191, price: null }], amount: 13 * 60000 + 191 * 400 },
