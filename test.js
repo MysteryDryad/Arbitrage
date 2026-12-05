@@ -257,6 +257,48 @@ pending.push((async () => {
   eq('grouped by item shows item groups with Review buttons', [/data-act="attnitem"/.test(gh), (gh.match(/class="tfp-row"/g) || []).length <= 21], [true, true]);
   T.resetStateForTest(); ui.showInbox = false; ui._res = null;
 }
+// Edit prices: per item sold-for and cost on one sale
+{
+  const mkBuys = () => ({ a: { id: 'a', ts: 1, dir: 'buy', channel: 'market', items: [{ id: 1, qty: 10, price: null }], amount: 1000 }, b: { id: 'b', ts: 2, dir: 'buy', channel: 'market', items: [{ id: 2, qty: 10, price: null }], amount: 5000 } });
+  const sale = () => ({ id: 's', ts: 3, dir: 'sell', channel: 'trade', items: [{ id: 1, qty: 4, price: 150 }, { id: 2, qty: 2, price: 800 }], amount: 4 * 150 + 2 * 800, src: 'receipt', locked: true });
+  const base = T.computeFlips(Object.assign(mkBuys(), { s: sale() })).flips[0];
+  eq('each line shows what it sold for and cost, each', base.lines.map(l => [l.soldEach, l.costEach]), [[150, 100], [800, 500]]);
+  eq('automatic profit', base.profit, (600 + 1600) - (400 + 1000));
+  // a cost typed for one item replaces that item's matched cost only
+  const s2 = sale(); s2.items[1].costEach = 700;
+  const f2 = T.computeFlips(Object.assign(mkBuys(), { s: s2 })).flips[0];
+  eq('a typed cost for one item changes only that item', [f2.lines[0].cost, f2.lines[1].cost, f2.profit, f2.costManual], [400, 1400, 2200 - 1800, true]);
+  // the stock is still used up, so a later sale takes the next units
+  const later = { id: 't', ts: 4, dir: 'sell', channel: 'trade', items: [{ id: 2, qty: 1, price: 800 }], amount: 800, src: 'receipt', locked: true };
+  eq('stock is still used up', T.computeFlips(Object.assign(mkBuys(), { s: s2, t: later })).flips.find(f => f.tx.id === 't').profit, 800 - 500);
+  // a sale with no matching buy is counted once every item has a cost
+  const s3 = sale(); s3.items[0].costEach = 90; s3.items[1].costEach = 600;
+  const f3 = T.computeFlips({ s: s3 }).flips[0];
+  eq('a sale with no matching buy is counted when each item has a cost', [f3.profit, f3.unmatched], [(600 + 1600) - (360 + 1200), 0]);
+  // applyPriceEdit: changing a sold price re-prices the sale; only changed cost boxes become costs
+  const tx = sale(); const changed = T.applyPriceEdit(tx, { sold: [150, 900], cost: [100, 500], origSold: [150, 800], origCost: [100, 500] });
+  eq('changing a sold price makes the money received the sum of the lines', [changed, tx.amount, tx.src, tx.locked, tx.items.map(i => i.costEach)], [true, 4 * 150 + 2 * 900, 'manual', true, [undefined, undefined]]);
+  const tx2 = sale(); const ch2 = T.applyPriceEdit(tx2, { sold: [150, 800], cost: [100, 650], origSold: [150, 800], origCost: [100, 500] });
+  eq('an unchanged sold price leaves the amount alone; only the changed cost is stored', [ch2, tx2.amount, tx2.src, tx2.items.map(i => i.costEach)], [false, 2200, 'receipt', [undefined, 650]]);
+  T.resetPriceEdit(tx);
+  eq('reset restores the automatic amount, source and prices', [tx.amount, tx.src, tx.items.map(i => i.price), tx.priceOrig], [2200, 'receipt', [150, 800], undefined]);
+  T.resetPriceEdit(tx2);
+  eq('reset removes typed costs', tx2.items.map(i => i.costEach), [undefined, undefined]);
+  // the editor draws one card per item with both boxes and live totals
+  T.resetStateForTest(); const ui = T.uiForTest; const flip = T.computeFlips(Object.assign(mkBuys(), { s: sale() })).flips[0];
+  ui.pricesEditing = null; const closed = T.editPricesHtml(flip.tx, flip);
+  ui.pricesEditing = 's'; const open = T.editPricesHtml(flip.tx, flip); ui.pricesEditing = null;
+  eq('Edit prices link and, when open, a card per item with both boxes', [/Edit prices/.test(closed), /tfp-ps-s-0/.test(closed), (open.match(/Sold for \(each\)/g) || []).length, (open.match(/Cost \(each\)/g) || []).length, /Save &amp; lock/.test(open), /Profit \+\$800/.test(open)], [true, false, 2, 2, true, true]);
+}
+pending.push((async () => {
+  const mk = items => ({ id: 's', ts: 1790000000, dir: 'sell', channel: 'trade', items, amount: 350, src: 'receipt', locked: true });
+  const pkg = T.sanitizePackage(await T.unpackData(await T.packData({ me: { id: 7 }, txs: { s: mk([{ id: 1, qty: 2, price: 100, costEach: 90 }, { id: 2, qty: 1, price: 150 }]) } })));
+  eq('a per-item cost is kept in copied data', pkg.txs.s.items.map(i => i.costEach), [90, undefined]);
+  const mine = { me: { id: 7 }, txs: { s: mk([{ id: 1, qty: 2, price: 100 }, { id: 2, qty: 1, price: 150 }]) }, ack: {}, names: {} };
+  eq('preview counts per-item costs as a fill', T.mergeDevice(mine, pkg, true), { added: 0, filled: 1, same: 0, conflicts: 0 });
+  T.mergeDevice(mine, pkg);
+  eq('merge brings the per-item cost over', mine.txs.s.items.map(i => i.costEach), [90, undefined]);
+})());
 // multi-item sell with receipt prices, per-item lines
 const tx2 = {
   a: { id: 'a', ts: 1, dir: 'buy', items: [{ id: 384, qty: 13, price: null }, { id: 215, qty: 191, price: null }], amount: 13 * 60000 + 191 * 400 },

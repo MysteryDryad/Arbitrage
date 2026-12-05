@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Arbitrage
 // @namespace    torn-flip-profit-tracker
-// @version      0.1.185-beta
+// @version      0.1.186-beta
 // @description  Flip profit for Torn: reads your own Torn log and works out profit per sale (FIFO), with Weaver, TornExchange and PawnHub receipts. Read-only, data stays on your device.
 // @author       MysteryDryad
 // @homepageURL  https://github.com/MysteryDryad/Arbitrage
@@ -48,7 +48,7 @@
   // Torn PDA is detected by its own helpers. This script deliberately never uses PDA's built-in API key (and never contains PDA's key placeholder, which makes PDA show a key icon): everyone uses their own custom key.
   const IN_PDA = typeof PDA_httpGet === 'function' || (typeof window !== 'undefined' && !!window.flutter_inappwebview);
   const IS_PDA_ENV = IN_PDA;
-  const VERSION = '0.1.185-beta'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.1.186-beta'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   // Torn PDA's own app storage is shared by the pages of this script on every site, unlike its browser-backed GM storage: receipts travel through it.
   const nat = () => typeof PDA_storage !== 'undefined' ? PDA_storage : null;
@@ -429,19 +429,21 @@
       const manualCost = tx.costOverride != null && Number.isFinite(Number(tx.costOverride)) ? Number(tx.costOverride) : null;
       const lines = consumed.map((c, idx) => {
         const share = net(tx) * weights[idx] / wsum;
-        if (manualCost != null) { const mc = manualCost * weights[idx] / wsum; return { itemId: c.it.id, name: c.it.name, qty: c.it.qty, matched: c.matched, unmatched: 0, proceeds: share, cost: mc, profit: share - mc }; }
+        const qty = c.it.qty || 1, soldEach = share / qty;
+        if (manualCost != null) { const mc = manualCost * weights[idx] / wsum; return { itemId: c.it.id, name: c.it.name, qty: c.it.qty, matched: c.matched, unmatched: 0, proceeds: share, cost: mc, profit: share - mc, share, soldEach, costEach: mc / qty, manual: true }; }
+        // A cost typed in for this one item (Edit prices): its units are all costed at that price.
+        if (c.it.costEach != null && Number.isFinite(Number(c.it.costEach))) { const lc = Number(c.it.costEach) * c.it.qty; return { itemId: c.it.id, name: c.it.name, qty: c.it.qty, matched: c.matched, unmatched: 0, proceeds: share, cost: lc, profit: share - lc, share, soldEach, costEach: Number(c.it.costEach), manual: true }; }
         const matchedFrac = c.it.qty ? c.matched / c.it.qty : 0;
         const proceeds = share * matchedFrac;
         return {
           itemId: c.it.id, name: c.it.name, qty: c.it.qty, matched: c.matched, unmatched: c.unmatched,
-          proceeds, cost: c.cost, profit: c.cost == null ? null : proceeds - c.cost
+          proceeds, cost: c.cost, profit: c.cost == null ? null : proceeds - c.cost, share, soldEach, costEach: c.cost != null && c.matched > 0 ? c.cost / c.matched : null
         };
       });
-      const costUnknown = manualCost == null && lines.some(l => l.profit == null && l.matched > 0);
+      const costUnknown = lines.some(l => !l.manual && l.profit == null && l.matched > 0);
       const unmatched = lines.reduce((s, l) => s + l.unmatched, 0);
-      const profit = manualCost != null ? lines.reduce((s, l) => s + l.profit, 0)
-        : lines.some(l => l.matched > 0) && !costUnknown ? lines.reduce((s, l) => s + (l.profit || 0), 0) : null;
-      flips.push({ tx, lines, profit, costUnknown, unmatched, costManual: manualCost != null });
+      const profit = lines.some(l => l.matched > 0 || l.manual) && !costUnknown ? lines.reduce((s, l) => s + (l.profit || 0), 0) : null;
+      flips.push({ tx, lines, profit, costUnknown, unmatched, costManual: manualCost != null || lines.some(l => l.manual) });
     }
     const total = flips.reduce((s, f) => s + (f.profit || 0), 0);
     return { flips, pending, converts, unvalued, total, open: lots };
@@ -718,6 +720,7 @@
     Object.entries(other.txs).forEach(([id, t]) => {
       const m = mine.txs[id];
       if (!m) mine.txs[id] = t; // a record only the other copy has (a page with stale data must not drop it)
+      else if (t.items && m.items && t.items.length === m.items.length && t.items.some(i => i.costEach != null) && !m.items.some(i => i.costEach != null)) mine.txs[id] = Object.assign({}, m, { items: m.items.map((it, i) => t.items[i].costEach != null ? Object.assign({}, it, { costEach: t.items[i].costEach }) : it) });
       else if (t.costOverride != null && m.costOverride == null && !(valued(t) && !valued(m))) mine.txs[id] = Object.assign({}, m, { costOverride: t.costOverride });
       else if (valued(t) && !valued(m)) mine.txs[id] = Object.assign({}, m, { amount: t.amount, src: t.src, gift: t.gift, locked: t.locked, receiptUrl: t.receiptUrl, items: t.items && m.items && t.items.length === m.items.length ? t.items : m.items });
     });
@@ -782,7 +785,9 @@
       const iid = Number(i && i.id), q = Number(i && i.qty);
       if (!Number.isFinite(iid) || !(q > 0) || q > 1e9) return null;
       const pr = i.price == null ? null : Number(i.price);
-      items.push({ id: iid, qty: q, name: i.name ? String(i.name).slice(0, 80) : null, price: Number.isFinite(pr) ? pr : null });
+      const item = { id: iid, qty: q, name: i.name ? String(i.name).slice(0, 80) : null, price: Number.isFinite(pr) ? pr : null };
+      if (i.costEach != null && Number.isFinite(Number(i.costEach))) item.costEach = Number(i.costEach);
+      items.push(item);
     }
     const dir = t.dir == null ? null : String(t.dir); if (dir !== null && ['buy', 'sell', 'use', 'convert'].indexOf(dir) < 0) return null;
     const out = { id, ts, dir, channel: String(t.channel || '').slice(0, 20), items };
@@ -813,12 +818,13 @@
     Object.keys(pkg.txs).forEach(k => {
       const t = pkg.txs[k], m = mine.txs[k];
       if (!m) { if (!dry) mine.txs[k] = t; r.added++; return; }
-      const costFill = t.costOverride != null && m.costOverride == null; // a cost typed in on the other device for a sale
+      const itemCostFill = t.items.some(i => i.costEach != null) && !(m.items || []).some(i => i.costEach != null) && t.items.length === (m.items || []).length; // costs typed in per item on the other device
+      const costFill = (t.costOverride != null && m.costOverride == null) || itemCostFill; // a cost typed in on the other device for a sale
       if (valued(t) && !valued(m)) { if (!dry) mine.txs[k] = Object.assign({}, m, { amount: t.amount, src: t.src, gift: t.gift, locked: t.locked, receiptUrl: t.receiptUrl, items: t.items.length === (m.items || []).length ? t.items : m.items }); r.filled++; }
       else if (valued(t) && valued(m) && t.amount !== m.amount) r.conflicts++;
       else if (costFill) r.filled++;
       else r.same++;
-      if (costFill && !dry) mine.txs[k] = Object.assign({}, mine.txs[k], { costOverride: t.costOverride });
+      if (costFill && !dry) { const cur = mine.txs[k]; mine.txs[k] = Object.assign({}, cur, t.costOverride != null && cur.costOverride == null ? { costOverride: t.costOverride } : {}, itemCostFill ? { items: cur.items.map((it, i) => t.items[i].costEach != null ? Object.assign({}, it, { costEach: t.items[i].costEach }) : it) } : {}); }
     });
     if (dry) return r;
     ['receipts', 'tradeEnd', 'sendParts', 'moneyEvents', 'listEvents', 'ack', 'names'].forEach(k => { mine[k] = Object.assign({}, pkg[k] || {}, mine[k] || {}); });
@@ -1611,6 +1617,7 @@
   .tfp-chip b{display:block;font-size:16px}
   .tfp-chip span{font-size:11px}
   #tfp-card a.tfp-chip{color:#e8b64a}
+  .tfp-dl2{padding:5px 0}.tfp-dl2 .tfp-sub{margin:1px 0 0}
   .tfp-danger{background:#7a2b2b!important;border-color:#a04040!important;color:#fff!important}
   .tfp-cat{background:#262626;border-radius:10px;margin:8px 0;padding:10px 12px}
   .tfp-segs{display:flex;gap:4px;background:#242830;border-radius:10px;padding:4px}.tfp-seg{flex:1;border:0!important;background:transparent!important;min-height:44px}.tfp-seg.on{background:#2f61c4!important;color:#fff;font-weight:700}
@@ -1733,6 +1740,8 @@
     const items = tx.items || [], n = items.length;
     const vals = flipOpts().values || {}, mv = items.map(i => i.qty * (vals[i.id] || 0)), w = mv.every(x => x > 0) ? mv : items.map(i => i.qty), ws = w.reduce((a, x) => a + x, 0) || 1;
     let d = '<div class="tfp-hdr">Items</div>' + items.slice(0, 8).map((i, idx) => {
+      const l = f && f.lines && f.lines[idx];
+      if (l && (e.kind === 'sale' || e.kind === 'skip')) return `<div class="tfp-dl2"><div>${l.qty.toLocaleString()}× ${esc(l.name || nameOf(l.itemId))}</div><div class="tfp-sub">sold ${fmt(Math.round(l.soldEach))} ea · cost ${l.costEach != null ? fmt(Math.round(l.costEach)) : '?'} ea</div></div>`;
       const unit = i.price != null ? fmt(i.price) : tx.amount != null && i.qty ? '~' + fmt(Math.round(tx.amount * w[idx] / ws / i.qty)) : '?';
       return dl(i.qty + '× ' + esc(i.name || nameOf(i.id)), unit + ' ea');
     }).join('') + (n > 8 ? '<div class="tfp-sub">+ ' + (n - 8) + ' more items</div>' : '');
@@ -1752,7 +1761,8 @@
     else if (tx.src === 'receipt' && tx.channel !== 'send') d += dl('Receipt', '🧾 attached'); // PawnHub-valued sends are marked src receipt but have no receipt page
     if (e.kind === 'skip') d += skippedRowHtml(f, false);
     else if (e.kind === 'pend') d += pendingHtml([tx], false);
-    else d += `<div class="tfp-sub"><a href="#" data-act="edit" data-id="${esc(tx.id)}">✎ ${e.kind === 'gift' ? 'set value' : 'edit'}</a></div>` + (ui.editing === tx.id ? editBox(tx) : '') + (e.kind === 'sale' ? costEditHtml(tx, f) : '');
+    else if (e.kind === 'sale') d += editPricesHtml(tx, f);
+    else d += `<div class="tfp-sub"><a href="#" data-act="edit" data-id="${esc(tx.id)}">✎ ${e.kind === 'gift' ? 'set value' : 'edit'}</a></div>` + (ui.editing === tx.id ? editBox(tx) : '');
     return h + '<div class="tfp-det">' + d + '</div>';
   }
   // Running profit over the chosen range: hourly for a day or two, daily after that, weekly for very long ranges.
@@ -1901,13 +1911,62 @@
     return `<div class="tfp-row"><div class="tfp-top"><b>${esc(nameOf(id))} history</b><a href="#" data-act="itemlogclose">close</a></div>${firstShort ? '<div class="tfp-sub tfp-warn">Stock first goes short at ' + fdate(firstShort.ts) + ' (' + esc(firstShort.what) + '): ' + firstShort.short + ' more went out than the tracker saw come in. Look for a missing buy just before that.</div>' : ''}${rows.length ? rows.slice(ui.ledgerAll ? 0 : -40).reverse().join('') : '<div class="tfp-sub">Nothing recorded for this item.</div>'}${rows.length > 40 ? (ui.ledgerAll ? '<a href="#" data-act="ledgermore">Show newest 40 only</a>' : '<div class="tfp-sub">(newest 40 of ' + rows.length + ') <a href="#" data-act="ledgermore">Show all ' + rows.length + '</a></div>') : ''}${listNote}<div class="tfp-sub">A negative number means more was sold or sent than the tracker saw coming in.</div></div>`;
   }
   // "Change cost" on a sale: a cost typed in for this one sale replaces the matched cost.
-  function costEditHtml(tx, f) {
+  // Edit prices: values typed for each item of one sale. sold = what each sold for, cost = what each cost; orig* = what the boxes showed, so only changed boxes count.
+  // Changing a sold price re-prices every line (the money received becomes the sum of the lines); a changed cost replaces the matched cost of that item only.
+  function applyPriceEdit(tx, e) {
+    const soldChanged = e.sold.some((v, i) => v != null && v !== e.origSold[i]);
+    if (soldChanged) {
+      if (!tx.priceOrig) tx.priceOrig = { amount: tx.amount, src: tx.src || null, locked: !!tx.locked, gift: !!tx.gift, prices: tx.items.map(i => i.price == null ? null : i.price) };
+      tx.items.forEach((it, i) => { if (e.sold[i] != null) it.price = e.sold[i]; });
+      tx.amount = Math.round(tx.items.reduce((a, it) => a + it.qty * (it.price || 0), 0));
+      tx.src = 'manual'; tx.locked = true; tx.gift = false;
+    }
+    tx.items.forEach((it, i) => { const c = e.cost[i]; if (c != null && c !== e.origCost[i]) it.costEach = c; });
+    return soldChanged;
+  }
+  function resetPriceEdit(tx) {
+    const o = tx.priceOrig;
+    if (o) { tx.amount = o.amount; tx.src = o.src; tx.locked = o.locked; tx.gift = o.gift; tx.items.forEach((it, i) => { it.price = o.prices[i] == null ? null : o.prices[i]; }); delete tx.priceOrig; }
+    tx.items.forEach(it => { delete it.costEach; }); delete tx.costOverride;
+  }
+  // The "Edit prices" link and its editor (or the one-total-cost box).
+  const PRICE_ROWS_MAX = 40;
+  function editPricesHtml(tx, f) {
+    const edited = tx.priceOrig || tx.costOverride != null || tx.items.some(i => i.costEach != null);
+    let h = `<div class="tfp-sub"><a href="#" data-act="editprices" data-id="${esc(tx.id)}">✎ Edit prices</a>${edited ? ' · edited by hand' : ''}</div>`;
+    if (ui.costEditing === tx.id) return h + costBoxHtml(tx, f);
+    if (ui.pricesEditing !== tx.id || !f) return h;
+    if (tx.items.length > PRICE_ROWS_MAX) return h + `<div class="tfp-gap"></div><div class="tfp-sub">This sale has ${tx.items.length} items, too many to edit one by one.</div>` + costBoxHtml(tx, f);
+    const fee = tx.channel === 'market' && tx.fee != null;
+    const rows = f.lines.map((l, i) => {
+      const so = Math.round(l.soldEach), co = l.costEach != null ? Math.round(l.costEach) : '', by = tx.items[i] && tx.items[i].costEach != null;
+      return `<div class="tfp-row"><div class="tfp-top"><b>${(l.qty || 0).toLocaleString()}× ${esc(l.name || nameOf(l.itemId))}</b></div>
+        <div class="tfp-sub">${fee ? 'Received after fee (each)' : 'Sold for (each)'}</div><input class="tfp-in" id="tfp-ps-${esc(tx.id)}-${i}" data-tx="${esc(tx.id)}" data-q="${l.qty}" data-o="${so}" inputmode="numeric" value="${so}">
+        <div class="tfp-sub">Cost (each)</div><input class="tfp-in" id="tfp-pc-${esc(tx.id)}-${i}" data-tx="${esc(tx.id)}" data-q="${l.qty}" data-o="${co}" inputmode="numeric" value="${co}" placeholder="unknown">
+        <div class="tfp-sub">${by ? 'Cost entered by hand' : l.costEach != null ? 'Cost is automatic: ' + (l.manual ? 'entered by hand' : 'oldest purchase') : 'No matching purchase found: enter a cost'}</div></div>`;
+    }).join('');
+    return h + `<div class="tfp-gap"></div><div class="tfp-sub"><b>Edit prices for this sale</b><br>Change what each item sold for or cost. Only this sale changes. Anything you leave alone stays automatic.</div>${rows}
+      <div class="tfp-sub" id="tfp-pt-${esc(tx.id)}">${priceTotalsFrom(f)}</div><div class="tfp-gap"></div>
+      <button class="tfp-b" data-act="saveprices" data-id="${esc(tx.id)}">Save &amp; lock</button> <button class="tfp-b" data-act="clearprices" data-id="${esc(tx.id)}">Reset to automatic</button> <button class="tfp-b" data-act="pricescancel" data-id="${esc(tx.id)}">Cancel</button>
+      <div class="tfp-gap"></div><div class="tfp-sub"><a href="#" data-act="editcost" data-id="${esc(tx.id)}">Use one total cost instead</a></div>`;
+  }
+  function priceTotalsFrom(f) {
+    const ts = f.lines.reduce((a, l) => a + l.share, 0), known = f.lines.every(l => l.cost != null), tc = f.lines.reduce((a, l) => a + (l.cost || 0), 0);
+    return 'Sold for ' + fmt(ts) + ' · Your cost ' + (known ? fmt(tc) : '?') + ' · Profit ' + (known ? sgn(ts - tc) : '–');
+  }
+  // Live totals under the boxes while typing (the page's own input listener calls this).
+  function priceTotalsText(txId) {
+    const sold = [...document.querySelectorAll('input[id^="tfp-ps-"][data-tx="' + txId + '"]')], cost = [...document.querySelectorAll('input[id^="tfp-pc-"][data-tx="' + txId + '"]')];
+    let ts = 0, tc = 0, unknown = false;
+    sold.forEach(i => { ts += Number(i.dataset.q) * (firstNumber(i.value) || 0); });
+    cost.forEach(i => { const v = firstNumber(i.value); if (v == null) unknown = true; else tc += Number(i.dataset.q) * v; });
+    return 'Sold for ' + fmt(ts) + ' · Your cost ' + (unknown ? '?' : fmt(tc)) + ' · Profit ' + (unknown ? '–' : sgn(ts - tc));
+  }
+  function costBoxHtml(tx, f) {
     const cur = f && costOf(f) != null ? Math.round(costOf(f)) : '';
-    let h = `<div class="tfp-sub"><a href="#" data-act="editcost" data-id="${esc(tx.id)}">✎ change cost</a>${tx.costOverride != null ? ' · cost entered by hand' : ''}</div>`;
-    if (ui.costEditing === tx.id) h += `<div class="tfp-gap"></div><div class="tfp-sub">Cost for this sale ($). Use this if the cost shown is wrong, for example because it was matched to an older purchase. This only changes this sale.</div>
+    return `<div class="tfp-gap"></div><div class="tfp-sub">Cost for this whole sale ($). Use this if the cost shown is wrong and you do not want to set it item by item. This only changes this sale.</div>
       <input class="tfp-in" id="tfp-cost-${esc(tx.id)}" inputmode="numeric" value="${cur}"><div class="tfp-gap"></div>
       <button class="tfp-b" data-act="savecost" data-id="${esc(tx.id)}">Save &amp; lock</button>${tx.costOverride != null ? ` <button class="tfp-b" data-act="clearcost" data-id="${esc(tx.id)}">Use automatic cost</button>` : ''}`;
-    return h;
   }
   function editBox(tx) {
     const label = tx.dir === 'buy' ? 'Amount paid ($)' : 'Amount received ($)';
@@ -1982,7 +2041,7 @@
   function skippedRowHtml(f, dismissed) {
     const tx = f.tx;
     const why = f.unmatched ? f.unmatched + ' unit(s) have no matching buy: bought before the sync window, or got another way. A longer look-back (Settings, then Re-sync from start) may find the buy.' : 'The items came from a buy or receive with no value. Open the matching buy or send and set a value.';
-    return `<div class="tfp-row"><div class="tfp-top"><span>${fdate(tx.ts)} · ${chanLabel(tx.channel)}${tradeTag(tx)}</span><span class="tfp-warn">not counted</span></div><div class="tfp-sub">${itemSummary(tx)} · ${gotWord(tx)} ${fmt(netAmt(tx))}</div><div class="tfp-sub tfp-warn">${why}</div>${f.lines.filter(l => l.unmatched > 0).map(l => `<div class="tfp-sub">${esc(itemTrail(f, l))} <a href="#" data-act="itemlog" data-id="${esc(l.itemId)}">history</a></div>`).join('')}<div class="tfp-gap"></div><button class="tfp-b" data-act="${dismissed ? 'unack' : 'ack'}" data-id="${esc(tx.id)}">${dismissed ? 'Show again' : 'Got it'}</button><div class="tfp-gap"></div>${costEditHtml(tx, f)}</div>`;
+    return `<div class="tfp-row"><div class="tfp-top"><span>${fdate(tx.ts)} · ${chanLabel(tx.channel)}${tradeTag(tx)}</span><span class="tfp-warn">not counted</span></div><div class="tfp-sub">${itemSummary(tx)} · ${gotWord(tx)} ${fmt(netAmt(tx))}</div><div class="tfp-sub tfp-warn">${why}</div>${f.lines.filter(l => l.unmatched > 0).map(l => `<div class="tfp-sub">${esc(itemTrail(f, l))} <a href="#" data-act="itemlog" data-id="${esc(l.itemId)}">history</a></div>`).join('')}<div class="tfp-gap"></div><button class="tfp-b" data-act="${dismissed ? 'unack' : 'ack'}" data-id="${esc(tx.id)}">${dismissed ? 'Show again' : 'Got it'}</button><div class="tfp-gap"></div>${editPricesHtml(tx, f)}</div>`;
   }
   // Everything that needs a look, split into waiting and dismissed ("Got it").
   const getRes = () => ui._res || (ui._res = computeFlips(state.txs, flipOpts()));
@@ -2401,7 +2460,7 @@
     const el = e.target.closest('[data-act]');
     if (!el) return;
     const act = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
-    if (act === 'edit' || act === 'toggle' || act === 'tab' || act === 'ledgermore' || act === 'more' || act === 'imore' || act === 'rmore' || act === 'pawnoff' || act === 'itemlog' || act === 'itemlogclose' || act === 'sendsopen' || act === 'sendsclose' || act === 'sendsmore' || act === 'attnview' || act === 'attnitem' || act === 'attnmore' || act === 'dismore') e.preventDefault();
+    if (act === 'edit' || act === 'toggle' || act === 'tab' || act === 'ledgermore' || act === 'more' || act === 'imore' || act === 'rmore' || act === 'pawnoff' || act === 'itemlog' || act === 'itemlogclose' || act === 'sendsopen' || act === 'sendsclose' || act === 'sendsmore' || act === 'attnview' || act === 'attnitem' || act === 'attnmore' || act === 'dismore' || act === 'editprices' || act === 'editcost') e.preventDefault();
     ui.msg = ''; ui._res = null;
     if (/^sw(next|back|skip|custom|pda|check|ph|phcheck|days|done)$/.test(act)) { e.preventDefault(); try { await setupAction(act, v, el); } catch (err) { if (ui.setup) { ui.setup.busy = false; ui.setup.msg = String(err.message || err); } } render(); return; }
     if (act === 'runsetup') { e.preventDefault(); startSetup(true); render(); return; }
@@ -2412,7 +2471,7 @@
     if (act !== 'ackall') ui.armAck = false;
     try {
       if (act === 'close') ui.open = false, document.getElementById('tfp-wrap').classList.remove('open');
-      else if (act === 'tab') { if (v !== ui.tab) navPush(); ui.tab = v; ui.sendsOpen = false; ui.editing = null; ui.itemLog = null; ui.limit = 10; card0().scrollTop = 0; }
+      else if (act === 'tab') { if (v !== ui.tab) navPush(); ui.tab = v; ui.sendsOpen = false; ui.pricesEditing = null; ui.costEditing = null; ui.editing = null; ui.itemLog = null; ui.limit = 10; card0().scrollTop = 0; }
       else if (act === 'back') { const b = (ui.nav || []).pop(); if (b) { ui.tab = b.tab; ui.itemLog = b.itemLog; ui.editing = null; card0().scrollTop = 0; } }
       else if (act === 'home') { ui.nav = []; ui.tab = 'profit'; ui.itemLog = null; ui.editing = null; card0().scrollTop = 0; }
       else if (act === 'range') { ui.range = /^\d+$/.test(el.value) ? Number(el.value) : el.value; if (ui.range === 'custom' && !ui.from) { ui.from = ui.to = dayStr(Date.now() / 1000); sset('rangeFrom', ui.from); sset('rangeTo', ui.to); } sset('range', ui.range); }
@@ -2471,7 +2530,20 @@
       }
       else if (act === 'setting') { const d = document.getElementById('tfp-days'); if (d) sset('startDays', Number(d.value) || 30); }
       else if (act === 'edit') ui.editing = ui.editing === id ? null : id;
-      else if (act === 'editcost') ui.costEditing = ui.costEditing === id ? null : id;
+      else if (act === 'editprices') { ui.pricesEditing = ui.pricesEditing === id ? null : id; ui.costEditing = null; }
+      else if (act === 'pricescancel') ui.pricesEditing = null;
+      else if (act === 'editcost') { ui.costEditing = ui.costEditing === id ? null : id; ui.pricesEditing = null; }
+      else if (act === 'saveprices') {
+        const tx = state.txs[id], sold = [], cost = [], oS = [], oC = [];
+        for (let i = 0; i < tx.items.length; i++) {
+          const se = document.getElementById('tfp-ps-' + id + '-' + i), ce = document.getElementById('tfp-pc-' + id + '-' + i);
+          if (!se || !ce) throw new Error('Open Edit prices first.');
+          sold.push(firstNumber(se.value)); cost.push(firstNumber(ce.value)); oS.push(Number(se.dataset.o)); oC.push(ce.dataset.o === '' ? null : Number(ce.dataset.o));
+        }
+        if (sold.some(v => v == null)) throw new Error('Enter what each item sold for.');
+        applyPriceEdit(tx, { sold, cost, origSold: oS, origCost: oC }); ui.pricesEditing = null; save();
+      }
+      else if (act === 'clearprices') { resetPriceEdit(state.txs[id]); ui.pricesEditing = null; save(); }
       else if (act === 'savecost') {
         const n = firstNumber(val('tfp-cost-' + id));
         if (n == null || n < 0) throw new Error('Enter a number.');
@@ -2672,7 +2744,7 @@
         if (cap) cap.textContent = g.l[i] + ' · running profit ' + (g.v[i] < 0 ? '−' : '+') + fmt(Math.abs(g.v[i]));
       };
       ['pointermove', 'pointerdown'].forEach(t => w.addEventListener(t, gprobe));
-      w.addEventListener('input', ev => { if (ev.target && ev.target.id === 'tfp-rate') setRate(ev.target.value); });
+      w.addEventListener('input', ev => { if (ev.target && ev.target.id === 'tfp-rate') setRate(ev.target.value); else if (ev.target && /^tfp-p[sc]-/.test(ev.target.id || '')) { const el = document.getElementById('tfp-pt-' + ev.target.dataset.tx); if (el) el.textContent = priceTotalsText(ev.target.dataset.tx); } });
       ['change', 'input'].forEach(t => w.addEventListener(t, ev => { if (ev.target.matches('select[data-act]') || (t === 'change' && ev.target.matches('input[data-act]'))) onAction(ev); }));
       document.body.appendChild(w);
     }
@@ -2790,7 +2862,7 @@
   }
 
   if (typeof module !== 'undefined') {
-    module.exports = { mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
+    module.exports = { mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, applyPriceEdit, resetPriceEdit, editPricesHtml, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
   }
   if (typeof document !== 'undefined' && !globalThis.__TFP_TEST) init();
 })();
