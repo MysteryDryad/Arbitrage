@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Arbitrage
 // @namespace    torn-flip-profit-tracker
-// @version      0.1.187-beta
+// @version      0.1.188-beta
 // @description  Flip profit for Torn: reads your own Torn log and works out profit per sale (FIFO), with Weaver, TornExchange and PawnHub receipts. Read-only, data stays on your device.
 // @author       MysteryDryad
 // @homepageURL  https://github.com/MysteryDryad/Arbitrage
@@ -48,7 +48,7 @@
   // Torn PDA is detected by its own helpers. This script deliberately never uses PDA's built-in API key (and never contains PDA's key placeholder, which makes PDA show a key icon): everyone uses their own custom key.
   const IN_PDA = typeof PDA_httpGet === 'function' || (typeof window !== 'undefined' && !!window.flutter_inappwebview);
   const IS_PDA_ENV = IN_PDA;
-  const VERSION = '0.1.187-beta'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.1.188-beta'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   // Torn PDA's own app storage is shared by the pages of this script on every site, unlike its browser-backed GM storage: receipts travel through it.
   const nat = () => typeof PDA_storage !== 'undefined' ? PDA_storage : null;
@@ -367,6 +367,7 @@
   // The request for one page of the log. Never add a log=<ids> filter here (see the note above).
   const logParams = (from, to) => Object.assign({ from, limit: 100 }, to ? { to } : {});
   function computeFlips(txsObj, opts) {
+    const newest = !!opts && opts.costMethod === 'newest';
     const fee = (opts && opts.marketFee) || 0;
     const vals = (opts && opts.values) || {};
     // Fee applies only to item-market sales whose amount came from the log (receipt/manual values are used as entered).
@@ -391,12 +392,12 @@
     function consume(itemId, qty) {
       const q = lots[itemId] || [];
       let need = qty, cost = 0, unknown = false, matched = 0;
-      for (let i = 0; i < q.length && need > 0;) {
-        const lot = q[i];
+      while (q.length && need > 0) {
+        const at = newest ? q.length - 1 : 0, lot = q[at]; // newest purchase first, or oldest first
         const take = Math.min(lot.qty, need);
         if (lot.unit == null) unknown = true; else cost += take * lot.unit;
         lot.qty -= take; need -= take; matched += take;
-        if (lot.qty <= 0) q.splice(i, 1);
+        if (lot.qty <= 0) q.splice(at, 1);
       }
       return { cost: unknown ? null : cost, matched, unmatched: need };
     }
@@ -841,7 +842,7 @@
   let wiping = false, bootMs = Date.now();
   const saveBlocked = () => wiping || (Number(sget('wipedAt', 0)) || 0) > bootMs;
   const PDA_KEYS = ['state', 'statez', 'inbox', 'phkeyset', 'w3bkeyset'];
-  const STORE_KEYS = ['apikey', 'btnpos2', 'inbox', 'items', 'itemvals', 'mvUndoAt', 'pawnhubAuto', 'phkey', 'phkeyset', 'range', 'rangeFrom', 'rangeTo', 'setupDone', 'setupStep', 'startDays', 'state', 'statez', 'syncRate', 'usePH', 'w3bDenied', 'w3bkey', 'w3bkeyset'];
+  const STORE_KEYS = ['apikey', 'btnpos2', 'costMethod', 'inbox', 'items', 'itemvals', 'mvUndoAt', 'pawnhubAuto', 'phkey', 'phkeyset', 'range', 'rangeFrom', 'rangeTo', 'setupDone', 'setupStep', 'startDays', 'state', 'statez', 'syncRate', 'usePH', 'w3bDenied', 'w3bkey', 'w3bkeyset'];
   async function deleteAllData() {
     wiping = true;
     try {
@@ -854,6 +855,7 @@
       const n = nat(); if (n) for (const k of PDA_KEYS) { try { await n.set(k, k === 'inbox' ? [] : null); } catch (e) { /* ignore */ } }
       if (hasIDB) { try { const db = await idb.db(); await new Promise(res => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').clear(); t.oncomplete = res; t.onerror = res; t.onabort = res; }); } catch (e) { /* ignore */ } }
       state = STATE_DEFAULTS(); itemNames = {}; itemValues = {}; lastWrite = 0;
+      sset('costMethod', 'newest'); // a fresh start is a new install
       sset('wipedAt', Date.now()); bootMs = Date.now() + 1; // other open pages see this and stop saving; this page may save again
     } finally { wiping = false; }
   }
@@ -906,7 +908,11 @@
   const costOf = f => f.lines.some(l => l.matched > 0 && l.cost == null) ? null : f.lines.reduce((a, l) => a + (l.cost || 0), 0);
   // PawnHub users get their sends valued from PawnHub; everyone else leaves plain sends empty (they leave stock but are not counted and never nag).
   const usesPH = () => { const v = sget('usePH', null); return v == null ? !!state.pawnhubSince : !!v; };
-  const flipOpts = () => ({ marketFee: 0, values: itemValues, skipUnvaluedSends: !usesPH() }); // Torn's market-sale log amount is already after the fee
+  // Which purchase a sale takes its cost from: 'newest' (last bought, first sold) or 'oldest'. New installs start on newest; anyone who already had data stays on oldest until they change it.
+  const costMethod = () => sget('costMethod', 'oldest') === 'newest' ? 'newest' : 'oldest';
+  const defaultCostMethod = (hasKey, nRecords) => (hasKey || nRecords > 0) ? 'oldest' : 'newest';
+  function migrateCostMethod() { if (!sget('costMethod', '')) sset('costMethod', defaultCostMethod(!!sget('apikey', ''), Object.keys(state.txs || {}).length)); }
+  const flipOpts = () => ({ marketFee: 0, values: itemValues, skipUnvaluedSends: !usesPH(), costMethod: costMethod() }); // Torn's market-sale log amount is already after the fee
   const nameOf = id => id === POINTS_ID ? 'Points' : (itemNames[id] || ('Item ' + id));
 
   /* ===================== Torn API ===================== */
@@ -1947,7 +1953,7 @@
       return `<div class="tfp-row"><div class="tfp-top"><b>${(l.qty || 0).toLocaleString()}× ${esc(l.name || nameOf(l.itemId))}</b></div>
         <div class="tfp-sub">${fee ? 'Received after fee (each)' : 'Sold for (each)'}</div><input class="tfp-in" id="tfp-ps-${esc(tx.id)}-${i}" data-tx="${esc(tx.id)}" data-q="${l.qty}" data-o="${so}" inputmode="numeric" value="${so}">
         <div class="tfp-sub">Cost (each)</div><input class="tfp-in" id="tfp-pc-${esc(tx.id)}-${i}" data-tx="${esc(tx.id)}" data-q="${l.qty}" data-o="${co}" inputmode="numeric" value="${co}" placeholder="unknown">
-        <div class="tfp-sub">${by ? 'Cost entered by hand' : l.costEach != null ? 'Cost is automatic: ' + (l.manual ? 'entered by hand' : 'oldest purchase') : 'No matching purchase found: enter a cost'}</div></div>`;
+        <div class="tfp-sub">${by ? 'Cost entered by hand' : l.costEach != null ? 'Cost is automatic: ' + (l.manual ? 'entered by hand' : costMethod() === 'newest' ? 'newest purchase' : 'oldest purchase') : 'No matching purchase found: enter a cost'}</div></div>`;
     }).join('');
     return h + `<div class="tfp-gap"></div><div class="tfp-sub"><b>Edit prices for this sale</b><br>Change what each item sold for or cost. Only this sale changes. Anything you leave alone stays automatic.</div>${rows}
       <div class="tfp-sub" id="tfp-pt-${esc(tx.id)}">${priceTotalsFrom(f)}</div><div class="tfp-gap"></div>
@@ -2155,7 +2161,7 @@
     const phKey = usesPH() ? `<div class="tfp-sub" style="margin-top:8px">PawnHub key (optional). Paste the Torn API key you use to log in to PawnHub. It is stored only on this device and sent only to PawnHub (z0cl.eu), like logging in there. Leave it empty and nothing is sent to PawnHub. A key with just "user basic" ticked is enough.</div><input class="tfp-in" id="tfp-phkey" type="password" autocomplete="off" placeholder="${hasPH ? 'PawnHub key saved (hidden). Paste a new one to replace.' : 'Paste your PawnHub key'}"><div class="tfp-gap"></div><button class="tfp-b" data-act="savephkey">Save PawnHub key</button> ${hasPH ? '<button class="tfp-b" data-act="clearphkey">Remove</button> ' : ''}` : '';
     const phBox = `<div class="tfp-row"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-act="useph" ${usesPH() ? 'checked' : ''}> <b>I use PawnHub</b></label><div class="tfp-sub">${usesPH() ? 'Item sends are valued from PawnHub (Balance page, or your PawnHub key). Sends it can\'t value show under Needs attention.' : 'Item sends are left empty: they leave your stock but are not counted in profit and never show under Needs attention.'}</div>${phKey}</div>`;
     return `<div class="tfp-sub"><a href="#" data-act="runsetup">Run setup again</a></div><div class="tfp-row"><b>This device's data</b>${dataSummaryHtml()}</div>${inboxHtml()}${keyBox}${phBox}<div class="tfp-gap"></div><div class="tfp-sub">First sync looks back this many days</div>
-      <input class="tfp-in" id="tfp-days" data-act="setting" inputmode="numeric" value="${esc(sget('startDays', 30))}">${rateBlockHtml()}
+      <input class="tfp-in" id="tfp-days" data-act="setting" inputmode="numeric" value="${esc(sget('startDays', 30))}">${rateBlockHtml()}${costBlockHtml()}
       <div class="tfp-sub">Sync from the Profit tab. Last sync: ${state.syncedAt || state.lastSync ? fdate(state.syncedAt || state.lastSync) : 'never'} · ${Object.keys(state.txs).length} records</div>
       <div class="tfp-gap"></div><div class="tfp-sub">TornW3B key (optional, for Weaver receipts). Use the key from TornW3B, not your Torn key.</div>${isW3bDenied(sget('w3bDenied', ''), sget('w3bkey', '')) ? '<div class="tfp-msg tfp-warn">TornW3B refused this key (HTTP 403: not accepted for the receipt list, or the request was blocked), so Weaver is paused. Receipts you open in Torn are read directly instead. Paste a different key to try again.</div>' : ''}
       <input class="tfp-in" id="tfp-w3b" type="password" autocomplete="off" placeholder="${sget('w3bkey', '') ? 'TornW3B key saved (hidden). Paste a new one to replace.' : 'Paste your TornW3B key'}"><div class="tfp-gap"></div>
@@ -2187,10 +2193,16 @@
     return out;
   }
   // One line describing this device's data, so two devices are easy to compare.
+  function costBlockHtml() {
+    const m = costMethod();
+    return `<div class="tfp-gap"></div><div class="tfp-sub"><b>Which purchase a sale uses for its cost</b></div>
+      <select class="tfp-in" data-act="costmethod"><option value="newest"${m === 'newest' ? ' selected' : ''}>Newest purchase first (recommended)</option><option value="oldest"${m === 'oldest' ? ' selected' : ''}>Oldest purchase first</option></select>
+      <div class="tfp-sub">If you bought the same item more than once, this decides which purchase a sale takes its cost from. Newest first matches what most players expect: you sell what you just bought. Changing it re-works every profit figure, and prices you entered by hand are kept.</div>`;
+  }
   function dataSummaryHtml() {
     const txs = Object.values(state.txs || {}), n = txs.length, hand = txs.filter(t => t.src === 'manual').length;
     const oldest = n ? txs.reduce((m, t) => Math.min(m, t.ts), Infinity) : null, last = state.syncedAt || state.lastSync;
-    const parts = ['v' + VERSION, IN_PDA ? 'Torn PDA' : 'browser', n.toLocaleString() + ' records', oldest ? 'from ' + fdate(oldest) : null, 'last sync ' + (last ? fdate(last) : 'never'), 'history setting ' + (Number(sget('startDays', 30)) || 30) + ' days', hand ? hand + ' amount' + (hand === 1 ? '' : 's') + ' entered by hand' : null].filter(Boolean);
+    const parts = ['v' + VERSION, IN_PDA ? 'Torn PDA' : 'browser', n.toLocaleString() + ' records', oldest ? 'from ' + fdate(oldest) : null, 'last sync ' + (last ? fdate(last) : 'never'), 'costs ' + (costMethod() === 'newest' ? 'newest first' : 'oldest first'), 'history setting ' + (Number(sget('startDays', 30)) || 30) + ' days', hand ? hand + ' amount' + (hand === 1 ? '' : 's') + ' entered by hand' : null].filter(Boolean);
     return '<div class="tfp-sub">' + esc(parts.join(' · ')) + '</div>';
   }
   function moveDataHtml() {
@@ -2478,6 +2490,7 @@
       else if (act === 'tab') { if (v !== ui.tab) navPush(); ui.tab = v; ui.sendsOpen = false; ui.pricesEditing = null; ui.costEditing = null; ui.editing = null; ui.itemLog = null; ui.limit = 10; card0().scrollTop = 0; }
       else if (act === 'back') { const b = (ui.nav || []).pop(); if (b) { ui.tab = b.tab; ui.itemLog = b.itemLog; ui.editing = null; card0().scrollTop = 0; } }
       else if (act === 'home') { ui.nav = []; ui.tab = 'profit'; ui.itemLog = null; ui.editing = null; card0().scrollTop = 0; }
+      else if (act === 'costmethod') { sset('costMethod', el.value === 'newest' ? 'newest' : 'oldest'); ui._res = null; }
       else if (act === 'range') { ui.range = /^\d+$/.test(el.value) ? Number(el.value) : el.value; if (ui.range === 'custom' && !ui.from) { ui.from = ui.to = dayStr(Date.now() / 1000); sset('rangeFrom', ui.from); sset('rangeTo', ui.to); } sset('range', ui.range); }
       else if (act === 'rangefrom') { ui.limit = 10; ui.from = el.value; if (!ui.to || ui.to < ui.from) ui.to = ui.from; sset('rangeFrom', ui.from); sset('rangeTo', ui.to); }
       else if (act === 'rangeto') { ui.limit = 10; ui.to = el.value; if (ui.from && ui.to < ui.from) ui.from = ui.to; sset('rangeFrom', ui.from); sset('rangeTo', ui.to); }
@@ -2683,7 +2696,7 @@
     if (state.lastSync) { state.lastSync = 0; state.resume = null; state.rereadAt = Math.floor(Date.now() / 1000); }
     save();
   }
-  bootP.then(() => { migrateSetup(); migrateParsers(); booted = true; updateBtn(); if (typeof document !== 'undefined') setInterval(updateBtn, 30000); if (ui.open) render(); });
+  bootP.then(() => { migrateSetup(); migrateCostMethod(); migrateParsers(); booted = true; updateBtn(); if (typeof document !== 'undefined') setInterval(updateBtn, 30000); if (ui.open) render(); });
   function openPanel() { ui.open = true; document.getElementById('tfp-wrap').classList.add('open'); render(); bootP.then(() => render()); }
   function placeBtn(b, pos) {
     const de = document.documentElement;
@@ -2866,7 +2879,7 @@
   }
 
   if (typeof module !== 'undefined') {
-    module.exports = { mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, profitHtml, applyPriceEdit, resetPriceEdit, editPricesHtml, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
+    module.exports = { defaultCostMethod, mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, profitHtml, applyPriceEdit, resetPriceEdit, editPricesHtml, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
   }
   if (typeof document !== 'undefined' && !globalThis.__TFP_TEST) init();
 })();

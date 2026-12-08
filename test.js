@@ -233,7 +233,7 @@ pending.push((async () => {
   await T.deleteAllData();
   await new Promise(r => setTimeout(r, 20)); // let the page's own start-up saves run: they may write an EMPTY record, never the old data
   const left = Object.keys(store).filter(k => k.indexOf('tfp_') === 0).sort(), st = store.tfp_state ? JSON.parse(store.tfp_state) : { txs: {} };
-  eq('deleting my data removes every key and saved record, and leaves other sites alone', [left.filter(k => k !== 'tfp_state' && k !== 'tfp_wipedAt'), Object.keys(st.txs || {}).length, store.other_site_key], [[], 0, 'keep']);
+  eq('deleting my data removes every key and saved record, and leaves other sites alone', [left.filter(k => k !== 'tfp_state' && k !== 'tfp_wipedAt' && k !== 'tfp_costMethod'), Object.keys(st.txs || {}).length, store.other_site_key], [[], 0, 'keep']);
   eq('the in-memory data is empty after a delete', Object.keys(T.getStateForTest().txs).length, 0);
   delete globalThis.localStorage;
 })());
@@ -397,4 +397,14 @@ eq('balance events match sends by item, qty and time', hits.map(h => [h.txId, h.
 { const stale = { txs: { s1: { id: 's1', amount: null, src: null, items: [{ id: 1, qty: 1 }] } }, receipts: {}, w3b: { done: {} } }, fresh = { txs: { s1: { id: 's1', amount: 500, src: 'receipt', locked: true, items: [{ id: 1, qty: 1, price: 500 }] }, s2: { id: 's2', amount: 7, src: 'manual', locked: true, items: [{ id: 2, qty: 1 }] } }, receipts: {}, w3b: { done: { x: 1 } }, lastSync: 9 };
   const m = T.mergeState(stale, fresh); eq('stale copy keeps values from the newer copy', [m.txs.s1.amount, m.txs.s1.locked, !!m.txs.s2, m.w3b.done.x, m.lastSync], [500, true, true, 1, 9]); }
 { const e = { id: 's1', timestamp: 5, details: { title: 'Item shop sell' }, data: { item: 8, quantity: 1, value_each: 3000, total_value: 3000, area: "to Big Al's Gun Shop" } }; const rule = T.LOG_RULES.find(r => r.re.test('Item shop sell')); const tx = T.parseLogEntry(e, rule, id => 'N' + id); eq('shop sell is read with its real fields', [tx.dir, tx.channel, tx.items[0].id, tx.items[0].qty, tx.amount], ['sell', 'shop', 8, 1, 3000]); }
+
+{ // cost method: which purchase a sale takes its cost from
+  const b = (id, ts, unit) => ({ id, ts, dir: 'buy', channel: 'market', items: [{ id: 1, qty: 1, price: unit }], amount: unit });
+  const tx = { a: b('a', 1, 100), b: b('b', 2, 300), s: { id: 's', ts: 3, dir: 'sell', channel: 'market', items: [{ id: 1, qty: 1, price: null }], amount: 500 } };
+  const p = o => T.computeFlips(tx, o).flips.find(f => f.tx.id === 's').profit;
+  eq('cost method: oldest first uses the oldest purchase', p({ costMethod: 'oldest' }), 400);
+  eq('cost method: no option keeps oldest first', p(), 400);
+  eq('cost method: newest first uses the latest purchase', p({ costMethod: 'newest' }), 200);
+  eq('cost method: new installs start on newest, existing data stays on oldest', [T.defaultCostMethod(false, 0), T.defaultCostMethod(true, 0), T.defaultCostMethod(false, 5)], ['newest', 'oldest', 'oldest']);
+}
 Promise.all(pending).then(() => { console.log(fail ? fail + ' FAILED' : 'ALL PASSED'); process.exit(fail ? 1 : 0); }).catch(e => { console.log('FAIL async test error', e && e.message); process.exit(1); });
