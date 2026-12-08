@@ -407,4 +407,15 @@ eq('balance events match sends by item, qty and time', hits.map(h => [h.txId, h.
   eq('cost method: newest first uses the latest purchase', p({ costMethod: 'newest' }), 200);
   eq('cost method: new installs start on newest, existing data stays on oldest', [T.defaultCostMethod(false, 0), T.defaultCostMethod(true, 0), T.defaultCostMethod(false, 5)], ['newest', 'oldest', 'oldest']);
 }
+
+{ // Settings page: five cards, closed by default, each opens on its own
+  const ui = T.uiForTest, keys = ['cardConn', 'cardProfit', 'cardSync', 'more'];
+  keys.forEach(k => { ui[k] = false; });
+  const closed = T.settingsHtml();
+  eq('settings: all four cards start closed and show a status line', [keys.every(k => closed.indexOf('data-v="' + k + '"') >= 0), /tfp-save|id="tfp-key"|id="tfp-rate"|data-act="costmethod"|id="tfp-w3b"/.test(closed)], [true, false]);
+  ui.cardProfit = true; ui.cardSync = true; ui.cardConn = true;
+  const open = T.settingsHtml();
+  eq('settings: open cards show their controls', [/data-act="costmethod"/.test(open), /id="tfp-rate"/.test(open), /id="tfp-days"/.test(open), /id="tfp-key"/.test(open), /id="tfp-w3b"/.test(open), /data-act="useph"/.test(open)], [true, true, true, true, true, true]);
+  keys.forEach(k => { ui[k] = false; });
+}
 Promise.all(pending).then(() => { console.log(fail ? fail + ' FAILED' : 'ALL PASSED'); process.exit(fail ? 1 : 0); }).catch(e => { console.log('FAIL async test error', e && e.message); process.exit(1); });

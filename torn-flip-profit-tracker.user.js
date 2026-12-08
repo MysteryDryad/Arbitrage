@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Arbitrage
 // @namespace    torn-flip-profit-tracker
-// @version      0.1.188-beta
+// @version      0.1.189-beta
 // @description  Flip profit for Torn: reads your own Torn log and works out profit per sale (FIFO), with Weaver, TornExchange and PawnHub receipts. Read-only, data stays on your device.
 // @author       MysteryDryad
 // @homepageURL  https://github.com/MysteryDryad/Arbitrage
@@ -48,7 +48,7 @@
   // Torn PDA is detected by its own helpers. This script deliberately never uses PDA's built-in API key (and never contains PDA's key placeholder, which makes PDA show a key icon): everyone uses their own custom key.
   const IN_PDA = typeof PDA_httpGet === 'function' || (typeof window !== 'undefined' && !!window.flutter_inappwebview);
   const IS_PDA_ENV = IN_PDA;
-  const VERSION = '0.1.188-beta'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.1.189-beta'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   // Torn PDA's own app storage is shared by the pages of this script on every site, unlike its browser-backed GM storage: receipts travel through it.
   const nat = () => typeof PDA_storage !== 'undefined' ? PDA_storage : null;
@@ -1632,6 +1632,7 @@
   .tfp-cat-h b{font-size:15px}
   .tfp-chev{display:inline-block;width:14px;color:#888}
   .tfp-cat .tfp-sub{padding-left:14px}
+  .tfp-cat .tfp-cat-body .tfp-sub{padding-left:0}
   .tfp-note{font-size:11px;color:#8a7a4a;margin:6px 0}
   #tfp-card .tfp-note a{color:#a8935a}
   a.tfp-trow{display:block;color:inherit!important;text-decoration:none;padding:8px 0;border-top:1px solid #333}
@@ -2146,29 +2147,37 @@
   function settingsHtml() {
     if (ui.sendsOpen) return sendsScreenHtml();
     const own = !!sget('apikey', '');
-    const keyBox = `<div class="tfp-sub">${own ? 'Torn API key.' : '<span class="tfp-warn">No key saved yet.</span>'} <a href="${esc(KEYURL)}">Create a custom key ↗</a> (read-only: your log and item names), then paste it here. Limited keys don't work.</div>${keyHelpHtml()}
+    const keyBox = `<div class="tfp-row" style="border-top:0;padding-top:0"><b>Torn API key</b></div><div class="tfp-sub">${own ? 'Saved.' : '<span class="tfp-warn">No key saved yet.</span>'} <a href="${esc(KEYURL)}">Create a custom key ↗</a> (read-only: your log and item names), then paste it here. Limited keys don't work.</div>${keyHelpHtml()}
       <input class="tfp-in" id="tfp-key" type="password" autocomplete="off" placeholder="${own ? 'Key saved (hidden). Paste a new one to replace.' : 'Paste your key'}"><div class="tfp-gap"></div>
       <button class="tfp-b" data-act="savekey">Save key</button> ${own ? '<button class="tfp-b" data-act="clearkey">Remove key</button>' : ''}
-      <table class="tfp-disc"><tr><td>Your data</td><td>Stays on this device. Not shared with anyone.</td></tr>
+      <details class="tfp-why"><summary>Where your data and keys go</summary><table class="tfp-disc"><tr><td>Your data</td><td>Stays on this device. Not shared with anyone.</td></tr>
       <tr><td>What it does</td><td>Reads your own item log and item names to work out flip profit. Read-only; no game actions.</td></tr>
       <tr><td>Your key</td><td>Stored only on this device. Sent only to api.torn.com.</td></tr>
       <tr><td>Key needs</td><td>Custom key: user basic, user log, torn items.</td></tr>
       <tr><td>Player names</td><td>Looked up once with your key when you open a row, then kept here.</td></tr>
       <tr><td>TornW3B key</td><td>Optional, for Weaver receipts. Stored here, sent only to weav3r.dev.</td></tr>
-      <tr><td>PawnHub</td><td>Optional. Read when you open a receipt or the Balance page. If you add a PawnHub key (the Torn key you log in to PawnHub with), it is stored here and sent only to z0cl.eu. Without it, nothing is sent to PawnHub.</td></tr></table>
+      <tr><td>PawnHub</td><td>Optional. Read when you open a receipt or the Balance page. If you add a PawnHub key (the Torn key you log in to PawnHub with), it is stored here and sent only to z0cl.eu. Without it, nothing is sent to PawnHub.</td></tr></table></details>
 `;
     const hasPH = !!sget('phkey', '');
     const phKey = usesPH() ? `<div class="tfp-sub" style="margin-top:8px">PawnHub key (optional). Paste the Torn API key you use to log in to PawnHub. It is stored only on this device and sent only to PawnHub (z0cl.eu), like logging in there. Leave it empty and nothing is sent to PawnHub. A key with just "user basic" ticked is enough.</div><input class="tfp-in" id="tfp-phkey" type="password" autocomplete="off" placeholder="${hasPH ? 'PawnHub key saved (hidden). Paste a new one to replace.' : 'Paste your PawnHub key'}"><div class="tfp-gap"></div><button class="tfp-b" data-act="savephkey">Save PawnHub key</button> ${hasPH ? '<button class="tfp-b" data-act="clearphkey">Remove</button> ' : ''}` : '';
     const phBox = `<div class="tfp-row"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-act="useph" ${usesPH() ? 'checked' : ''}> <b>I use PawnHub</b></label><div class="tfp-sub">${usesPH() ? 'Item sends are valued from PawnHub (Balance page, or your PawnHub key). Sends it can\'t value show under Needs attention.' : 'Item sends are left empty: they leave your stock but are not counted in profit and never show under Needs attention.'}</div>${phKey}</div>`;
-    return `<div class="tfp-sub"><a href="#" data-act="runsetup">Run setup again</a></div><div class="tfp-row"><b>This device's data</b>${dataSummaryHtml()}</div>${inboxHtml()}${keyBox}${phBox}<div class="tfp-gap"></div><div class="tfp-sub">First sync looks back this many days</div>
-      <input class="tfp-in" id="tfp-days" data-act="setting" inputmode="numeric" value="${esc(sget('startDays', 30))}">${rateBlockHtml()}${costBlockHtml()}
-      <div class="tfp-sub">Sync from the Profit tab. Last sync: ${state.syncedAt || state.lastSync ? fdate(state.syncedAt || state.lastSync) : 'never'} · ${Object.keys(state.txs).length} records</div>
-      <div class="tfp-gap"></div><div class="tfp-sub">TornW3B key (optional, for Weaver receipts). Use the key from TornW3B, not your Torn key.</div>${isW3bDenied(sget('w3bDenied', ''), sget('w3bkey', '')) ? '<div class="tfp-msg tfp-warn">TornW3B refused this key (HTTP 403: not accepted for the receipt list, or the request was blocked), so Weaver is paused. Receipts you open in Torn are read directly instead. Paste a different key to try again.</div>' : ''}
-      <input class="tfp-in" id="tfp-w3b" type="password" autocomplete="off" placeholder="${sget('w3bkey', '') ? 'TornW3B key saved (hidden). Paste a new one to replace.' : 'Paste your TornW3B key'}"><div class="tfp-gap"></div>
-      <button class="tfp-b" data-act="savew3b">Save TornW3B key</button> ${sget('w3bkey', '') ? '<button class="tfp-b" data-act="clearw3b">Remove</button> <button class="tfp-b" data-act="w3bcheck">' + (ui.busy ? 'Checking…' : 'Check Weaver') + '</button>' : ''}
-      ${ui.w3bReport ? '<div class="tfp-msg">' + ui.w3bReport.map(l => '<div class="tfp-sub" style="color:#ccc">' + esc(l) + '</div>').join('') + '</div>' : ''}
-      <div class="tfp-gap"></div><div class="tfp-sub">${link('more', 'Backup &amp; troubleshooting')}</div>
-      ${ui.more ? settingsMore() : ''}`;
+    const hasW3b = !!sget('w3bkey', ''), denied = isW3bDenied(sget('w3bDenied', ''), sget('w3bkey', ''));
+    const card = (key, title, status, body) => `<div class="tfp-cat"><a href="#" class="tfp-cat-h" data-act="toggle" data-v="${key}"><span class="tfp-chev">${ui[key] ? '▾' : '▸'}</span><b>${title}</b><div class="tfp-sub">${status}</div></a>${ui[key] ? '<div class="tfp-cat-body"><div class="tfp-gap"></div>' + body + '</div>' : ''}</div>`;
+    const connStatus = [own ? 'Torn key saved' : '<span class="tfp-warn">No Torn key</span>', usesPH() ? (hasPH ? 'PawnHub key saved' : 'PawnHub on') : 'PawnHub off', denied ? '<span class="tfp-warn">TornW3B refused</span>' : hasW3b ? 'TornW3B saved' : 'TornW3B off'].join(' · ');
+    const w3bBlock = `<div class="tfp-row"><b>TornW3B (Weaver receipts)</b><div class="tfp-sub">Optional. Use the key from TornW3B, not your Torn key.</div>${denied ? '<div class="tfp-msg tfp-warn">TornW3B refused this key (HTTP 403: not accepted for the receipt list, or the request was blocked), so Weaver is paused. Receipts you open in Torn are read directly instead. Paste a different key to try again.</div>' : ''}
+      <input class="tfp-in" id="tfp-w3b" type="password" autocomplete="off" placeholder="${hasW3b ? 'TornW3B key saved (hidden). Paste a new one to replace.' : 'Paste your TornW3B key'}"><div class="tfp-gap"></div>
+      <button class="tfp-b" data-act="savew3b">Save TornW3B key</button> ${hasW3b ? '<button class="tfp-b" data-act="clearw3b">Remove</button> <button class="tfp-b" data-act="w3bcheck">' + (ui.busy ? 'Checking…' : 'Check Weaver') + '</button>' : ''}
+      ${ui.w3bReport ? '<div class="tfp-msg">' + ui.w3bReport.map(l => '<div class="tfp-sub" style="color:#ccc">' + esc(l) + '</div>').join('') + '</div>' : ''}</div>`;
+    const syncBody = `<div class="tfp-sub">First sync looks back this many days</div><input class="tfp-in" id="tfp-days" data-act="setting" inputmode="numeric" value="${esc(sget('startDays', 30))}">${rateBlockHtml()}
+      <div class="tfp-sub">Sync from the Profit tab. Last sync: ${state.syncedAt || state.lastSync ? fdate(state.syncedAt || state.lastSync) : 'never'} · ${Object.keys(state.txs).length.toLocaleString()} records</div>`;
+    const days = Number(sget('startDays', 30)) || 30;
+    return `<div class="tfp-row" style="border-top:0"><b>This device</b>${dataSummaryHtml()}</div>${inboxHtml()}
+      <div class="tfp-sub" style="margin:10px 2px 0;text-transform:uppercase;letter-spacing:.06em;font-size:11.5px">Settings</div>
+      ${card('cardConn', 'Connections', connStatus, keyBox + phBox + w3bBlock)}
+      ${card('cardProfit', 'Profit settings', 'Costs: ' + (costMethod() === 'newest' ? 'newest' : 'oldest') + ' purchase first', costBlockHtml())}
+      ${card('cardSync', 'Syncing', days + ' days · ' + rateNow() + ' calls a minute', syncBody)}
+      ${card('more', 'Data &amp; troubleshooting', 'Move to another device · backup · delete', settingsMore())}
+      <div class="tfp-sub" style="margin-top:10px"><a href="#" data-act="runsetup">Run setup again</a></div>`;
   }
   // "Why is my trade not where I expect it?": shows what the tracker holds for one trade number.
   function tradeLookup(q) {
@@ -2195,15 +2204,17 @@
   // One line describing this device's data, so two devices are easy to compare.
   function costBlockHtml() {
     const m = costMethod();
-    return `<div class="tfp-gap"></div><div class="tfp-sub"><b>Which purchase a sale uses for its cost</b></div>
+    return `<div class="tfp-sub"><b>Which purchase a sale uses for its cost</b></div>
       <select class="tfp-in" data-act="costmethod"><option value="newest"${m === 'newest' ? ' selected' : ''}>Newest purchase first (recommended)</option><option value="oldest"${m === 'oldest' ? ' selected' : ''}>Oldest purchase first</option></select>
-      <div class="tfp-sub">If you bought the same item more than once, this decides which purchase a sale takes its cost from. Newest first matches what most players expect: you sell what you just bought. Changing it re-works every profit figure, and prices you entered by hand are kept.</div>`;
+      <div class="tfp-sub">Changing this re-works every profit figure. Prices you entered by hand are kept.</div>
+      <details class="tfp-why"><summary>What does this mean?</summary><div class="tfp-sub">If you bought the same item more than once, this decides which purchase a sale takes its cost from. Newest first matches what most players expect: you sell what you just bought. Oldest first assumes you sell the stock you have held longest.</div></details>`;
   }
   function dataSummaryHtml() {
     const txs = Object.values(state.txs || {}), n = txs.length, hand = txs.filter(t => t.src === 'manual').length;
     const oldest = n ? txs.reduce((m, t) => Math.min(m, t.ts), Infinity) : null, last = state.syncedAt || state.lastSync;
-    const parts = ['v' + VERSION, IN_PDA ? 'Torn PDA' : 'browser', n.toLocaleString() + ' records', oldest ? 'from ' + fdate(oldest) : null, 'last sync ' + (last ? fdate(last) : 'never'), 'costs ' + (costMethod() === 'newest' ? 'newest first' : 'oldest first'), 'history setting ' + (Number(sget('startDays', 30)) || 30) + ' days', hand ? hand + ' amount' + (hand === 1 ? '' : 's') + ' entered by hand' : null].filter(Boolean);
-    return '<div class="tfp-sub">' + esc(parts.join(' · ')) + '</div>';
+    const l1 = ['v' + VERSION, IN_PDA ? 'Torn PDA' : 'browser', n.toLocaleString() + ' records' + (oldest ? ' since ' + fdate(oldest) : '')].join(' · ');
+    const l2 = ['last sync ' + (last ? fdate(last) : 'never'), hand ? hand + ' amount' + (hand === 1 ? '' : 's') + ' entered by hand' : null].filter(Boolean).join(' · ');
+    return '<div class="tfp-sub">' + esc(l1) + '<br>' + esc(l2) + '</div>';
   }
   function moveDataHtml() {
     let h = `<div class="tfp-row"><b>Move data between devices</b><div class="tfp-sub">Makes your phone and computer show the same results. It merges: nothing on this device is replaced or deleted.</div><div class="tfp-gap"></div>
@@ -2879,7 +2890,7 @@
   }
 
   if (typeof module !== 'undefined') {
-    module.exports = { defaultCostMethod, mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, profitHtml, applyPriceEdit, resetPriceEdit, editPricesHtml, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
+    module.exports = { defaultCostMethod, settingsHtml, mergeState, LOG_RULES, parsePawnHubBalance, matchPawnHubEvents, buildSendTxs, parsePawnHub, buildTradeTxs, tradeIdOf, computeFlips, profitHtml, applyPriceEdit, resetPriceEdit, editPricesHtml, attnGroups, buildItemIndex, inboxHtml, uiForTest: ui, deleteAllData, syncLog, getStateForTest: () => state, resetStateForTest: () => { state = STATE_DEFAULTS(); }, isW3bDenied, dataSummaryHtml, moveDataHtml, packData, unpackData, sanitizePackage, mergeDevice, sameAccount, autoSyncMode, migrateParsers, WATCH_IDS, logParams, useGainTx, museumTx, pointsTx, rateEstimate, ratePause, clampRate, crimeTx, parseCrimeItems, parseTornExchange, parseWeaver, roleFor, rankCandidates, parseLogEntry, firstNumber, parseTimeText };
   }
   if (typeof document !== 'undefined' && !globalThis.__TFP_TEST) init();
 })();
